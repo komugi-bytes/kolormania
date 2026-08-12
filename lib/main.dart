@@ -1,402 +1,191 @@
 import 'dart:async';
-import 'dart:math';
+
+import 'package:flame/game.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-// --- Game Configuration ---
-const double gameHeight = 800.0; // Logical height of the game area
-const double gameWidth = 400.0;  // Logical width of the game area
-const double playerSize = 20.0;
-const double obstacleSpeed = 1.0; // Radians per frame (adjust for difficulty)
-const double gravity = 0.5;
-const double jumpForce = -10.0;
-const double colorSwitcherSize = 25.0;
+import 'app/haptics.dart';
+import 'app/game_variant.dart';
+import 'app/palette.dart';
+import 'app/theme.dart';
+import 'audio/audio_controller.dart';
+import 'data/ad_service.dart';
+import 'data/progress_repository.dart';
+import 'data/settings_repository.dart';
+import 'data/shared_preferences_repositories.dart';
+import 'game/color_switch_game.dart';
+import 'l10n/l10n.dart';
+import 'ui/overlays/overlays.dart';
+import 'ui/responsive_layout.dart';
 
-// --- Game Colors ---
-const List<Color> gameColors = [
-  Colors.red,
-  Colors.green,
-  Colors.blue,
-  Colors.yellow,
-];
+/// The composition root. Every collaborator in the app is constructed here and
+/// nowhere else, which is what lets the game, the world and all eight overlays
+/// be exercised in tests against in-memory fakes with no plugins.
+Future<void> main() => bootstrap(GameVariant.colorFun);
 
-void main() {
-  runApp(const MyApp());
+Future<void> bootstrap(GameVariant variant) async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  final logicalSize = view.physicalSize / view.devicePixelRatio;
+  await SystemChrome.setPreferredOrientations(
+    preferredOrientationsFor(logicalSize),
+  );
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Color(0x00000000),
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: Palette.bgBottom,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
+
+  final settings = SharedPreferencesSettingsRepository();
+  final progress = SharedPreferencesProgressRepository();
+
+  // Awaited, and the only thing that is: every repository getter downstream is
+  // synchronous and must never be read before its cache is warm.
+  await Future.wait([settings.load(), progress.load()]);
+
+  final audio = FlameAudioController(
+    assetDirectory: variant.config.audioDirectory,
+  );
+  final haptics = PlatformHaptics(enabled: settings.haptics);
+
+  // Deliberately not awaited. The audio cache is the one thing that can be slow
+  // or simply absent (§10), so the loading screen waits on it with a timeout
+  // instead of the whole app blocking on it.
+  final warmup = audio.preload();
+
+  runApp(
+    ColorfunApp(
+      variant: variant,
+      settings: settings,
+      progress: progress,
+      audio: audio,
+      haptics: haptics,
+      warmup: warmup,
+    ),
+  );
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+/// Phones keep the thumb-friendly portrait presentation. Tablets are free to
+/// rotate and desktop windows remain resizable; the camera itself preserves a
+/// fair portrait play lane in every orientation.
+List<DeviceOrientation> preferredOrientationsFor(Size logicalSize) =>
+    logicalSize.shortestSide < 600
+        ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
+        : DeviceOrientation.values;
+
+/// The entire widget tree: one `GameWidget`, eight overlays, no routes.
+///
+/// There is no `Navigator` anywhere by design (§5). Screens are overlays over a
+/// single long-lived game instance, so the BGM never restarts, no route
+/// transition can tear the world down, and menu-to-gameplay is a phase change
+/// rather than a page build.
+class ColorfunApp extends StatefulWidget {
+  const ColorfunApp({
+    this.variant = GameVariant.colorFun,
+    required this.settings,
+    required this.progress,
+    required this.audio,
+    required this.haptics,
+    this.ads = const StubAdService(),
+    this.warmup,
+    super.key,
+  });
+
+  final SettingsRepository settings;
+  final GameVariant variant;
+  final ProgressRepository progress;
+  final AudioController audio;
+  final Haptics haptics;
+  final AdService ads;
+
+  /// Work started by the composition root that the loading screen may wait on.
+  final Future<void>? warmup;
+
+  @override
+  State<ColorfunApp> createState() => _ColorfunAppState();
+}
+
+class _ColorfunAppState extends State<ColorfunApp> {
+  /// Built once and held for the life of the app. Rebuilding it would restart
+  /// the music and drop the run.
+  late final ColorSwitchGame _game = ColorSwitchGame(
+    variant: widget.variant,
+    audio: widget.audio,
+    progress: widget.progress,
+    settings: widget.settings,
+    ads: widget.ads,
+    haptics: widget.haptics,
+  );
+
+  late final Map<String, Widget Function(BuildContext, ColorSwitchGame)>
+  _overlays = buildOverlayMap(warmup: widget.warmup);
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ColorSwitch',
+      onGenerateTitle: (_) => widget.variant.displayName,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: false, // Keeping your original theme setting
-        primarySwatch: Colors.brown,
-        scaffoldBackgroundColor: Colors.black87, // Dark background for the game
+      // Pinned dark: the game is a dark neon canvas and a light chrome would
+      // fight the gameplay colours, which are the only saturated things allowed
+      // on screen.
+      themeMode: ThemeMode.dark,
+      theme: AppTheme.dark,
+      darkTheme: AppTheme.dark,
+      home: Scaffold(
+        backgroundColor: Palette.bgBottom,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            _GameplayWindowBackdrop(variant: widget.variant),
+            GameWidget<ColorSwitchGame>(
+              game: _game,
+              overlayBuilderMap: _overlays,
+            ),
+          ],
+        ),
       ),
-      home: const GamePage(), // Changed from MyHomePage
     );
   }
 }
 
-// --- Game Objects ---
-class Player {
-  Offset position;
-  double velocityY;
-  Color color;
-  int colorIndex;
+class _GameplayWindowBackdrop extends StatelessWidget {
+  const _GameplayWindowBackdrop({required this.variant});
 
-  Player({required this.position, this.velocityY = 0.0})
-      : colorIndex = Random().nextInt(gameColors.length),
-        color = gameColors[Random().nextInt(gameColors.length)];
-
-  void jump() {
-    velocityY = jumpForce;
-  }
-
-  void update() {
-    velocityY += gravity;
-    position = Offset(position.dx, position.dy + velocityY);
-  }
-
-  void changeColor() {
-    int newIndex;
-    do {
-      newIndex = Random().nextInt(gameColors.length);
-    } while (newIndex == colorIndex); // Ensure new color is different
-    colorIndex = newIndex;
-    color = gameColors[colorIndex];
-  }
-
-  Rect get rect => Rect.fromCircle(center: position, radius: playerSize / 2);
-}
-
-// Simplified obstacle (a rotating circle with 4 colored segments)
-class Obstacle {
-  Offset position;
-  double radius;
-  double rotation; // In radians
-  List<Color> segmentColors; // Should have 4 colors
-
-  Obstacle({required this.position, this.radius = 70.0, this.rotation = 0.0})
-      : segmentColors = List.from(gameColors)..shuffle(); // Shuffle colors for variety
-
-  void update() {
-    rotation += obstacleSpeed * 0.02; // Adjust multiplier for speed
-  }
-
-  Rect get rect => Rect.fromCircle(center: position, radius: radius);
-}
-
-class ColorSwitcher {
-  Offset position;
-  bool collected = false;
-
-  ColorSwitcher({required this.position});
-
-  Rect get rect =>
-      Rect.fromCircle(center: position, radius: colorSwitcherSize / 2);
-}
-
-// --- Game Page ---
-class GamePage extends StatefulWidget {
-  const GamePage({super.key});
-
-  @override
-  State<GamePage> createState() => _GamePageState();
-}
-
-class _GamePageState extends State<GamePage>
-    with SingleTickerProviderStateMixin {
-  late Player player;
-  List<Obstacle> obstacles = [];
-  List<ColorSwitcher> colorSwitchers = [];
-  late Timer gameLoop;
-  double gameCameraY = 0.0; // To make the camera follow the player upwards
-  int score = 0;
-  bool gameOver = false;
-
-  // For controlling the game loop with AnimationController for smoother animations
-  late AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 1), // Duration doesn't really matter here
-    )..addListener(_updateGame); // Call _updateGame on every tick
-
-    startGame();
-  }
-
-  void startGame() {
-    player = Player(position: Offset(gameWidth / 2, gameHeight * 0.75));
-    obstacles = [];
-    colorSwitchers = [];
-    gameCameraY = 0.0;
-    score = 0;
-    gameOver = false;
-    _generateInitialObstacles();
-    _controller.repeat(); // Starts the game loop
-  }
-
-  void _generateInitialObstacles() {
-    // Generate a few obstacles to start
-    for (int i = 0; i < 3; i++) {
-      _addObstacle(initialY: gameHeight * 0.5 - i * 250.0);
-    }
-  }
-
-  void _addObstacle({double? initialY}) {
-    double yPos = initialY ?? obstacles.last.position.dy - 300.0; // Place new obstacles above the last
-    obstacles.add(
-      Obstacle(position: Offset(gameWidth / 2, yPos)),
-    );
-    // Add a color switcher slightly above the obstacle
-    colorSwitchers.add(
-      ColorSwitcher(position: Offset(gameWidth / 2, yPos - obstacles.last.radius - 50)),
-    );
-  }
-
-  void _updateGame() {
-    if (gameOver) return;
-
-    setState(() {
-      player.update();
-
-      // Camera follows player
-      if (player.position.dy < gameCameraY + gameHeight * 0.3) {
-        gameCameraY = player.position.dy - gameHeight * 0.3;
-      }
-
-      // Check for game over (out of bounds)
-      if (player.position.dy - gameCameraY > gameHeight + playerSize || // Fell down
-          player.position.dy - gameCameraY < -playerSize * 5) { // Went too high without scoring (edge case)
-        _endGame();
-        return;
-      }
-
-
-      // Update and check collisions with obstacles
-      for (var obstacle in obstacles) {
-        obstacle.update();
-        if (player.rect.overlaps(obstacle.rect)) {
-          // More precise collision with segments needed for real game
-          // This is a simplified check: assumes player hits a segment
-          // A real check would involve calculating angle and segment color
-          bool safePass = false;
-          // Determine which segment the player is trying to pass through
-          // This is a very basic approximation
-          double angle = (atan2(player.position.dy - obstacle.position.dy,
-              player.position.dx - obstacle.position.dx) -
-              obstacle.rotation) % (2 * pi);
-          if (angle < 0) angle += 2 * pi;
-
-          int segmentIndex = (angle / (pi / 2)).floor(); // 4 segments
-
-          if (segmentIndex >= 0 && segmentIndex < obstacle.segmentColors.length) {
-            if (player.color == obstacle.segmentColors[segmentIndex]) {
-              safePass = true; // Placeholder for actual scoring logic
-            }
-          }
-
-
-          if (!safePass) {
-            _endGame();
-            return;
-          }
-        }
-      }
-
-      // Check collisions with color switchers
-      for (var switcher in List.from(colorSwitchers)) { // Iterate on a copy
-        if (!switcher.collected && player.rect.overlaps(switcher.rect)) {
-          player.changeColor();
-          switcher.collected = true;
-          score++;
-          // Remove collected switcher visually or entirely
-          colorSwitchers.remove(switcher);
-        }
-      }
-
-
-      // Remove off-screen obstacles and add new ones
-      obstacles.removeWhere((o) => o.position.dy - gameCameraY > gameHeight + o.radius);
-      colorSwitchers.removeWhere((cs) => cs.position.dy - gameCameraY > gameHeight + colorSwitcherSize && !cs.collected);
-
-
-      if (obstacles.isEmpty || obstacles.last.position.dy - gameCameraY > gameHeight * 0.3) {
-        _addObstacle(initialY: (obstacles.isEmpty ? gameCameraY - 100 : obstacles.last.position.dy - 300));
-      }
-    });
-  }
-
-  void _endGame() {
-    gameOver = true;
-    _controller.stop();
-    // Show Game Over Dialog
-    showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (BuildContext context) {
-          return AlertDialog(
-            title: const Text('Game Over'),
-            content: Text('Your Score: $score'),
-            actions: <Widget>[
-              TextButton(
-                child: const Text('Restart'),
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  startGame();
-                },
-              ),
-            ],
-          );
-        });
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose(); // Dispose AnimationController
-    super.dispose();
-  }
+  final GameVariant variant;
 
   @override
   Widget build(BuildContext context) {
-    // Use LayoutBuilder to get constraints for positioning and scaling
-    return LayoutBuilder(builder: (context, constraints) {
-      // Simple scaling for responsiveness (optional, can be more sophisticated)
-      final double screenWidth = constraints.maxWidth;
-      final double scale = screenWidth / gameWidth;
-
-      return Scaffold(
-        body: GestureDetector(
-          onTap: () {
-            if (!gameOver) {
-              player.jump();
-            } else {
-              startGame(); // Allow restart on tap if game is over
-            }
-          },
-          child: Container(
-            width: double.infinity,
-            height: double.infinity,
-            color: Theme.of(context).scaffoldBackgroundColor,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                // Game elements are positioned using a Transform.translate
-                // to simulate camera movement.
-                Transform.translate(
-                  offset: Offset(0, -gameCameraY * scale), // Apply scaling to camera
-                  child: SizedBox(
-                    width: gameWidth * scale,
-                    height: gameHeight * scale * 2, // Make it taller to allow scrolling up
-                    child: Stack(
-                      children: [
-                        // --- Draw Player ---
-                        Positioned(
-                          left: (player.position.dx - playerSize / 2) * scale,
-                          top: (player.position.dy - playerSize / 2) * scale,
-                          child: Container(
-                            width: playerSize * scale,
-                            height: playerSize * scale,
-                            decoration: BoxDecoration(
-                              color: player.color,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-
-                        // --- Draw Obstacles ---
-                        ...obstacles.map((obstacle) {
-                          return Positioned(
-                            left: (obstacle.position.dx - obstacle.radius) * scale,
-                            top: (obstacle.position.dy - obstacle.radius) * scale,
-                            child: Transform.rotate(
-                              angle: obstacle.rotation,
-                              child: CustomPaint(
-                                size: Size(obstacle.radius * 2 * scale,
-                                    obstacle.radius * 2 * scale),
-                                painter: ObstaclePainter(
-                                    colors: obstacle.segmentColors,
-                                    strokeWidth: 15.0 * scale),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-
-                        // --- Draw Color Switchers ---
-                        ...colorSwitchers.where((cs) => !cs.collected).map((switcher) {
-                          return Positioned(
-                            left: (switcher.position.dx - colorSwitcherSize / 2) * scale,
-                            top: (switcher.position.dy - colorSwitcherSize / 2) * scale,
-                            child: Container(
-                              width: colorSwitcherSize * scale,
-                              height: colorSwitcherSize * scale,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                // Simple visual for switcher: could be an icon or animation
-                                gradient: SweepGradient(
-                                  colors: gameColors,
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ],
-                    ),
-                  ),
-                ),
-                // --- Score Display ---
-                Positioned(
-                  top: 50,
-                  child: Text(
-                    'Score: $score',
-                    style: const TextStyle(
-                        fontSize: 24,
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final layout = AppResponsiveLayout.fromConstraints(constraints);
+        if (layout.isCompact) {
+          return const SizedBox.expand(
+            child: ColoredBox(color: Palette.bgBottom),
+          );
+        }
+        final accent = variant.color(variant.config.menu.accentIndex);
+        return SizedBox.expand(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                radius: 1.15,
+                colors: [
+                  accent.withValues(alpha: .12),
+                  variant.config.backgroundTop.withValues(alpha: .72),
+                  variant.config.backgroundBottom,
+                ],
+                stops: const [0, .46, 1],
+              ),
             ),
           ),
-        ),
-      );
-    });
-  }
-}
-
-
-// --- Custom Painter for Obstacles ---
-class ObstaclePainter extends CustomPainter {
-  final List<Color> colors; // Should be 4 colors
-  final double strokeWidth;
-
-  ObstaclePainter({required this.colors, this.strokeWidth = 15.0});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-
-    final Rect rect = Rect.fromLTWH(
-        strokeWidth / 2, strokeWidth / 2, size.width - strokeWidth, size.height - strokeWidth);
-    const double sweepAngle = pi / 2; // 90 degrees for each of 4 segments
-
-    for (int i = 0; i < colors.length; i++) {
-      paint.color = colors[i];
-      canvas.drawArc(rect, i * sweepAngle, sweepAngle, false, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) {
-    return false; // Can be optimized if colors or strokeWidth changes
+        );
+      },
+    );
   }
 }
