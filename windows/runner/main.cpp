@@ -2,6 +2,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include "app_title.h"
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -27,7 +28,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"colorfun", origin, size)) {
+  // APP_TITLE comes from the generated app_title.h, which
+  // tool/windows_branding.py rewrites per variant. Win32 fixes the title at
+  // creation and Flutter cannot rename the window afterwards, so this is the
+  // only place the seven variants can be told apart in the title bar.
+  if (!window.Create(APP_TITLE, origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

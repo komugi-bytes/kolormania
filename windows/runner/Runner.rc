@@ -2,6 +2,8 @@
 //
 #pragma code_page(65001)
 #include "resource.h"
+// APP_PRODUCT_NAME, regenerated per variant by tool/windows_branding.py.
+#include "app_title.h"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -90,12 +92,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.komugybytes.mobile.colorfun" "\0"
-            VALUE "FileDescription", "colorfun" "\0"
+            VALUE "FileDescription", APP_PRODUCT_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "colorfun" "\0"
+            VALUE "InternalName", APP_PRODUCT_NAME "\0"
             VALUE "LegalCopyright", "Copyright (C) 2025 com.komugybytes.mobile.colorfun. All rights reserved." "\0"
             VALUE "OriginalFilename", "colorfun.exe" "\0"
-            VALUE "ProductName", "colorfun" "\0"
+            VALUE "ProductName", APP_PRODUCT_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
