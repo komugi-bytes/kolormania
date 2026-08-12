@@ -1,0 +1,16 @@
+# Files the Flutter tool regenerates on every build.
+#
+# core.autocrlf=true checks these out with CRLF, the tool rewrites them with LF,
+# and they show up modified again after every single build -- content-identical,
+# pure noise in `git status`. Pinning them to LF is what the generator already
+# produces, so they stay clean.
+#
+# Scoped deliberately: a repo-wide `* text=auto` would renormalise every file
+# here in one sweeping commit, which is a much larger change than the problem
+# being solved.
+**/generated_plugin_registrant.cc text eol=lf
+**/generated_plugin_registrant.h  text eol=lf
+**/generated_plugins.cmake        text eol=lf
+**/GeneratedPluginRegistrant.swift text eol=lf
+**/GeneratedPluginRegistrant.h    text eol=lf
+**/GeneratedPluginRegistrant.m    text eol=lf
