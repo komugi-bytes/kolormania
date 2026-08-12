@@ -164,6 +164,48 @@ Regenerate the deterministic master audio and all seven derived packs with:
 python tool/generate_audio.py
 ```
 
+## The manage command
+
+`tool/manage.dart` is the front door for running, building and installing any
+variant. It is a `CommandRunner` from `package:args` — the nearest thing Dart has
+to Django's `manage.py`, since the `flutter` CLI itself cannot be extended.
+
+```powershell
+dart run tool/manage.dart --help
+dart run tool/manage.dart variants          # ids, display names, entrypoints
+dart run tool/manage.dart devices           # ids and target platforms
+
+dart run tool/manage.dart run spacefun -d windows -m debug
+dart run tool/manage.dart build fruitfun -p apk -m release
+dart run tool/manage.dart install gemfun -d R83WA14B89F -m profile
+dart run tool/manage.dart stage candyfun    # Windows branding only, no build
+```
+
+`-m` is `debug`, `profile` or `release`; `run` defaults to debug (hot reload only
+exists there) and `build`/`install` default to release. `-p` covers `apk`,
+`appbundle`, `windows`, `web`, `ios`, `ipa`.
+
+It exists because two details are easy to get wrong in ways that do not fail
+loudly:
+
+- **`--flavor` is Android/iOS only.** `flutter build windows` rejects it, so the
+  flag has to be chosen from the *target* rather than the variant. The tool
+  resolves the concrete device first — which is why `-d` is required when more
+  than one is attached — and adds the flag only where it is legal.
+- **A Windows build bakes in whichever variant was staged last.** `run`, `build`
+  and `install` stage it for you before building, so a Windows build can no
+  longer come out wearing another game's icon and name.
+
+`install` builds the APK explicitly and then installs *that file*, rather than
+letting `flutter install` build it. `flutter install` takes no `-t`, so it would
+silently build the default entrypoint and install Color Fun under another
+variant's flavor. It is Android-only and says so, pointing at the MSIX tooling
+for Windows.
+
+Windows commands shell out to `tool/windows_branding.py` for staging rather than
+reimplementing it, so the two cannot drift apart. That means **Python is required
+for Windows targets** (Android and web need only the Dart toolchain).
+
 ## Android release builds
 
 Generate localization sources after editing an ARB file:

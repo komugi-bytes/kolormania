@@ -55,6 +55,7 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^5.0.0
   msix: ^3.18.0
+  args: ^2.7.0
 
 flutter_launcher_icons:
   android: true
