@@ -43,3 +43,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# MSIX signing material. The .pfx holds a private key and password.txt holds its
+# password -- committing either would hand anyone the ability to sign packages
+# as this publisher. The .cer (public half) is safe to share and is what other
+# machines import to trust these builds, but it is regenerated per developer, so
+# the whole directory stays out of the repo. See docs/VARIANTS.md.
+/certs/
+*.pfx
