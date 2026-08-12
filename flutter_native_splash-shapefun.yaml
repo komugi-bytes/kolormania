@@ -1,0 +1,9 @@
+flutter_native_splash:
+  color: "#0B0B12"
+  image: assets/branding/shapefun_splash.png
+  android: true
+  ios: false
+  web: false
+  android_12:
+    color: "#0B0B12"
+    image: assets/branding/shapefun_icon.png
